@@ -19,6 +19,11 @@ static inline void cpu_init(struct cpu* cpu) {
   cpu->host = mach_host_self();
   cpu->count = HOST_CPU_LOAD_INFO_COUNT;
   cpu->has_prev_load = false;
+  // the first cpu_update has no previous sample to diff against: without these
+  // the first event sent uninitialized stack values (e.g. total_load=-1649046636)
+  cpu->user_load = 0;
+  cpu->sys_load = 0;
+  cpu->total_load = 0;
 }
 
 static inline void cpu_update(struct cpu* cpu) {

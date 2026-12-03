@@ -4,7 +4,7 @@ local settings = require("core.settings")
 
 -- kills any stale instance first, then starts the provider that fires "network_update" every 2s for en8
 sbar.exec(
-	"killall network_load >/dev/null; $CONFIG_DIR/helpers/event_providers/network_load/bin/network_load en8 network_update 2.0"
+	"killall network_load >/dev/null 2>&1; exec $CONFIG_DIR/helpers/event_providers/network_load/bin/network_load en8 network_update 2.0"
 )
 
 local popup_width = 250
@@ -70,87 +70,98 @@ local wifi_bracket = sbar.add("bracket", "widgets.wifi.bracket", {
 	popup = { align = "center", height = 30 },
 })
 
-local ssid = sbar.add("item", {
-	position = "popup." .. wifi_bracket.name,
-	icon = {
-		font = {
-			style = settings.font.style_map["Bold"],
+-- Detail rows are created on first open: every item costs a window per
+-- display, and window count is what makes sketchybar reloads slow.
+local ssid, hostname, ip, mask, router
+local copy_label_to_clipboard -- defined below
+
+local function create_rows()
+	ssid = sbar.add("item", {
+		position = "popup." .. wifi_bracket.name,
+		icon = {
+			font = {
+				style = settings.font.style_map["Bold"],
+			},
+			string = icons.wifi.router,
 		},
-		string = icons.wifi.router,
-	},
-	width = popup_width,
-	align = "center",
-	label = {
-		font = {
-			size = 15,
-			style = settings.font.style_map["Bold"],
+		width = popup_width,
+		align = "center",
+		label = {
+			font = {
+				size = 15,
+				style = settings.font.style_map["Bold"],
+			},
+			max_chars = 18,
+			string = "????????????",
 		},
-		max_chars = 18,
-		string = "????????????",
-	},
-	background = {
-		height = 2,
-		color = colors.grey,
-		y_offset = -15,
-	},
-})
+		background = {
+			height = 2,
+			color = colors.grey,
+			y_offset = -15,
+		},
+	})
 
-local hostname = sbar.add("item", {
-	position = "popup." .. wifi_bracket.name,
-	icon = {
-		align = "left",
-		string = "Hostname:",
-		width = popup_width / 2,
-	},
-	label = {
-		max_chars = 20,
-		string = "????????????",
-		width = popup_width / 2,
-		align = "right",
-	},
-})
+	hostname = sbar.add("item", {
+		position = "popup." .. wifi_bracket.name,
+		icon = {
+			align = "left",
+			string = "Hostname:",
+			width = popup_width / 2,
+		},
+		label = {
+			max_chars = 20,
+			string = "????????????",
+			width = popup_width / 2,
+			align = "right",
+		},
+	})
 
-local ip = sbar.add("item", {
-	position = "popup." .. wifi_bracket.name,
-	icon = {
-		align = "left",
-		string = "IP:",
-		width = popup_width / 2,
-	},
-	label = {
-		string = "???.???.???.???",
-		width = popup_width / 2,
-		align = "right",
-	},
-})
+	ip = sbar.add("item", {
+		position = "popup." .. wifi_bracket.name,
+		icon = {
+			align = "left",
+			string = "IP:",
+			width = popup_width / 2,
+		},
+		label = {
+			string = "???.???.???.???",
+			width = popup_width / 2,
+			align = "right",
+		},
+	})
 
-local mask = sbar.add("item", {
-	position = "popup." .. wifi_bracket.name,
-	icon = {
-		align = "left",
-		string = "Subnet mask:",
-		width = popup_width / 2,
-	},
-	label = {
-		string = "???.???.???.???",
-		width = popup_width / 2,
-		align = "right",
-	},
-})
+	mask = sbar.add("item", {
+		position = "popup." .. wifi_bracket.name,
+		icon = {
+			align = "left",
+			string = "Subnet mask:",
+			width = popup_width / 2,
+		},
+		label = {
+			string = "???.???.???.???",
+			width = popup_width / 2,
+			align = "right",
+		},
+	})
 
-local router = sbar.add("item", {
-	position = "popup." .. wifi_bracket.name,
-	icon = {
-		align = "left",
-		string = "Router:",
-		width = popup_width / 2,
-	},
-	label = {
-		string = "???.???.???.???",
-		width = popup_width / 2,
-		align = "right",
-	},
-})
+	router = sbar.add("item", {
+		position = "popup." .. wifi_bracket.name,
+		icon = {
+			align = "left",
+			string = "Router:",
+			width = popup_width / 2,
+		},
+		label = {
+			string = "???.???.???.???",
+			width = popup_width / 2,
+			align = "right",
+		},
+	})
+
+	for _, row in ipairs({ ssid, hostname, ip, mask, router }) do
+		row:subscribe("mouse.clicked", copy_label_to_clipboard)
+	end
+end
 
 sbar.add("item", { position = "right", width = settings.group_paddings })
 
@@ -190,6 +201,10 @@ local function hide_details()
 end
 
 local function toggle_details()
+	-- rows first: a bracket with no popup items has no "popup" in its query
+	if not ssid then
+		create_rows()
+	end
 	local should_draw = wifi_bracket:query().popup.drawing == "off"
 	if should_draw then
 		wifi_bracket:set({ popup = { drawing = true } })
@@ -218,7 +233,7 @@ wifi_down:subscribe("mouse.clicked", toggle_details)
 wifi:subscribe("mouse.clicked", toggle_details)
 wifi:subscribe("mouse.exited.global", hide_details)
 
-local function copy_label_to_clipboard(env)
+function copy_label_to_clipboard(env)
 	local label = sbar.query(env.NAME).label.value
 	sbar.exec('echo "' .. label .. '" | pbcopy')
 	sbar.set(env.NAME, { label = { string = icons.clipboard, align = "center" } })
@@ -226,9 +241,3 @@ local function copy_label_to_clipboard(env)
 		sbar.set(env.NAME, { label = { string = label, align = "right" } })
 	end)
 end
-
-ssid:subscribe("mouse.clicked", copy_label_to_clipboard)
-hostname:subscribe("mouse.clicked", copy_label_to_clipboard)
-ip:subscribe("mouse.clicked", copy_label_to_clipboard)
-mask:subscribe("mouse.clicked", copy_label_to_clipboard)
-router:subscribe("mouse.clicked", copy_label_to_clipboard)

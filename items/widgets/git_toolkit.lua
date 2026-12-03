@@ -1,9 +1,17 @@
 local colors = require("core.colors")
 local settings = require("core.settings")
+local cache = require("helpers.cache")
 
 local TOOL_PREFIX = "widgets.git"
 local SCAN_SCRIPT = os.getenv("HOME") .. "/.config/sketchybar/helpers/git_toolkit/iskra_scan.sh"
-local SCAN_CMD = '/bin/bash -l "' .. SCAN_SCRIPT .. '"'
+-- plain (non-login) bash: the script sets its own PATH, a login shell only added startup cost
+local SCAN_CMD = '/bin/bash "' .. SCAN_SCRIPT .. '"'
+
+-- results are cached on disk, so reloads paint instantly and never rescan
+local CACHE_KEY = "git"
+local CHIP_TTL = 180
+local POPUP_TTL = 60 -- opening the popup rescans only if data is older than this
+local STARTUP_SCAN_DELAY = 8 -- stale at startup: scan after the bar has settled
 
 -- Chip
 local chip = sbar.add("item", TOOL_PREFIX .. ".chip", {
@@ -12,7 +20,7 @@ local chip = sbar.add("item", TOOL_PREFIX .. ".chip", {
 	label = { string = "git", font = { style = settings.font.style_map["Bold"], size = 12 } },
 	padding_left = 6,
 	padding_right = 6,
-	update_freq = 180,
+	update_freq = CHIP_TTL,
 })
 
 -- Bracket, with popup
@@ -31,7 +39,7 @@ local state = {
 	rows_index = {},
 	repo_items = {},
 	scan_in_flight = false,
-	records = nil, -- cached last scan results
+	waiters = {}, -- callbacks waiting on the in-flight scan
 }
 
 -- Utils
@@ -148,77 +156,115 @@ local function add_repo_row(r)
 	return row
 end
 
--- Scan
+local function parse_output(out)
+	local records = {}
+	for _, line in ipairs(split_lines(out)) do
+		local r = parse(line)
+		if r then records[#records + 1] = r end
+	end
+	return records
+end
+
+-- Scan (concurrent callers share one in-flight scan instead of being dropped)
 local function do_scan(on_done)
+	table.insert(state.waiters, on_done)
 	if state.scan_in_flight then return end
 	state.scan_in_flight = true
 
 	sbar.exec(SCAN_CMD, function(out, exit_code)
 		state.scan_in_flight = false
 
-		local records = {}
-		if out and out ~= "" and exit_code == 0 then
-			for _, line in ipairs(split_lines(out)) do
-				local r = parse(line)
-				if r then records[#records+1] = r end
-			end
+		local ok = exit_code == 0 and type(out) == "string"
+		local records = ok and parse_output(out) or {}
+		if ok then
+			cache.write(CACHE_KEY, out)
 		end
-		state.records = records
-		on_done(records)
+		local waiters = state.waiters
+		state.waiters = {}
+		for _, cb in ipairs(waiters) do
+			cb(records, ok and out or nil)
+		end
 	end)
 end
 
 -- Update chip
-local function refresh_chip()
-	do_scan(function(records)
-		local total = #records
-		local dirty_cnt = 0
-		for _, r in ipairs(records) do
-			if is_dirty(r) then dirty_cnt = dirty_cnt + 1 end
-		end
+local function render_chip(records)
+	local total = #records
+	local dirty_cnt = 0
+	for _, r in ipairs(records) do
+		if is_dirty(r) then dirty_cnt = dirty_cnt + 1 end
+	end
 
-		chip:set({
-			label = {
-				string = dirty_cnt > 0 and (dirty_cnt .. "/" .. total) or (total .. " repos"),
-			},
-			icon = { color = dirty_cnt > 0 and colors.yellow or colors.white },
-		})
+	chip:set({
+		label = {
+			string = dirty_cnt > 0 and (dirty_cnt .. "/" .. total) or (total .. " repos"),
+		},
+		icon = { color = dirty_cnt > 0 and colors.yellow or colors.white },
+	})
+end
+
+local function refresh_chip()
+	local _, age = cache.read(CACHE_KEY)
+	if age < CHIP_TTL - 30 then
+		return -- fresh enough (e.g. the popup just rescanned)
+	end
+	do_scan(function(records, out)
+		if out then render_chip(records) end
 	end)
 end
 
 -- Build popup
-local function refresh_popup()
-	do_scan(function(records)
-		clear_rows()
+local function render_popup(records)
+	clear_rows()
 
-		if #records == 0 then
-			local empty = TOOL_PREFIX .. ".row.empty"
-			sbar.add("item", empty, {
-				position = "popup." .. bracket.name,
-				icon = { drawing = false },
-				label = { string = "No repos found", align = "center" },
-				width = 460,
-			})
-			track(empty)
-			return
-		end
-
-		-- Sort: dirty repos first
-		table.sort(records, function(a, b)
-			return (is_dirty(a) and 1 or 0) > (is_dirty(b) and 1 or 0)
-		end)
-
-		for _, r in ipairs(records) do
-			add_repo_row(r)
-		end
-
-		local pad = TOOL_PREFIX .. ".pad"
-		sbar.add("item", pad, {
+	if #records == 0 then
+		local empty = TOOL_PREFIX .. ".row.empty"
+		sbar.add("item", empty, {
 			position = "popup." .. bracket.name,
-			width = 1,
-			background = { color = colors.transparent, height = 6 },
+			icon = { drawing = false },
+			label = { string = "No repos found", align = "center" },
+			width = 460,
 		})
-		track(pad)
+		track(empty)
+		return
+	end
+
+	-- Sort: dirty repos first
+	table.sort(records, function(a, b)
+		return (is_dirty(a) and 1 or 0) > (is_dirty(b) and 1 or 0)
+	end)
+
+	for _, r in ipairs(records) do
+		add_repo_row(r)
+	end
+
+	local pad = TOOL_PREFIX .. ".pad"
+	sbar.add("item", pad, {
+		position = "popup." .. bracket.name,
+		width = 1,
+		background = { color = colors.transparent, height = 6 },
+	})
+	track(pad)
+end
+
+local function popup_open()
+	local q = sbar.query(bracket.name)
+	return q and q.popup and q.popup.drawing == "on"
+end
+
+-- Paint the cached scan instantly; rescan only if it's stale, and re-render
+-- only if the result actually changed.
+local function refresh_popup()
+	local cached, age = cache.read(CACHE_KEY)
+	if cached then
+		render_popup(parse_output(cached))
+		if age < POPUP_TTL then return end
+	end
+	do_scan(function(records, out)
+		if out then render_chip(records) end
+		if popup_open() and ((out and out ~= cached) or not cached) then
+			render_popup(records)
+		end
 	end)
 end
 
@@ -241,4 +287,13 @@ chip:subscribe({ "routine", "system_woke" }, refresh_chip)
 
 sbar.add("item", { position = "right", width = settings.group_paddings })
 
-refresh_chip()
+-- Startup: paint the cached counts immediately, scan later only if stale
+do
+	local cached, age = cache.read(CACHE_KEY)
+	if cached then
+		render_chip(parse_output(cached))
+	end
+	if age >= CHIP_TTL then
+		sbar.delay(cached and STARTUP_SCAN_DELAY or 1, refresh_chip)
+	end
+end

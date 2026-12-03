@@ -16,11 +16,14 @@ get_ts_records() {
       else "-"
     end) as $slug |
     "\(.path)\t\(.name)\t\(.branch)\t\(.changes.staged)\t\(.changes.uncommitted)\t\(.changes.untracked)\t\(.remote.ahead)\t\(.remote.behind)\t\($slug)"
-  ' <<< "$ISKRA_JSON" | while IFS=$'\t' read -r path name branch staged uc ut ahead behind slug; do
-    ts=$(git -C "$path" log -1 --format=%ct 2>/dev/null || echo 0)
-    printf "%s\t%s|%s|%s|%s|%s|%s|%s|%s|%s\n" \
-      "$ts" "$name" "$path" "$branch" "$staged" "$uc" "$ut" "$ahead" "$behind" "$slug"
-  done
+  ' <<< "$ISKRA_JSON" | { while IFS=$'\t' read -r path name branch staged uc ut ahead behind slug; do
+    # one git per repo, all running side by side instead of one after another
+    (
+      ts=$(git -C "$path" log -1 --format=%ct 2>/dev/null || echo 0)
+      printf "%s\t%s|%s|%s|%s|%s|%s|%s|%s|%s\n" \
+        "$ts" "$name" "$path" "$branch" "$staged" "$uc" "$ut" "$ahead" "$behind" "$slug"
+    ) &
+  done; wait; }
 }
 
 # Sort descending by timestamp, cap at MAX.

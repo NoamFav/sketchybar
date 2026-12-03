@@ -17,6 +17,10 @@ int main (int argc, char** argv) {
   snprintf(event_message, 512, "--add event '%s'", argv[1]);
   sketchybar(event_message);
 
+  // prime the tick counters so the first event carries a real measurement
+  cpu_update(&cpu);
+  usleep(200000);
+
   char trigger_message[512];
   for (;;) {
     // Acquire new info

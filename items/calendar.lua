@@ -1,8 +1,7 @@
 local settings = require("core.settings")
 local colors = require("core.colors")
 
-sbar.add("item", { position = "right", width = settings.group_paddings })
-
+-- the spacers on both sides are folded into its padding (fewer windows)
 local cal = sbar.add("item", {
   icon = {
     color = colors.white,
@@ -21,8 +20,8 @@ local cal = sbar.add("item", {
   },
   position = "right",
   update_freq = 30,
-  padding_left = 1,
-  padding_right = 1,
+  padding_left = 1 + settings.group_paddings,
+  padding_right = 1 + settings.group_paddings,
   background = {
     color = colors.bg1,
     border_color = colors.bg2,
@@ -30,8 +29,6 @@ local cal = sbar.add("item", {
   },
   click_script = "open -a 'Calendar'"
 })
-
-sbar.add("item", { position = "right", width = settings.group_paddings })
 
 cal:subscribe({ "forced", "routine", "system_woke" }, function(env)
   cal:set({ icon = os.date("%a. %d %b."), label = os.date("%H:%M") })

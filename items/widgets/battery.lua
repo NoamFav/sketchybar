@@ -15,20 +15,24 @@ local battery = sbar.add("item", "widgets.battery", {
   popup = { align = "center" }
 })
 
-local remaining_time = sbar.add("item", {
-  position = "popup." .. battery.name,
-  icon = {
-    string = "Time remaining:",
-    width = 100,
-    align = "left"
-  },
-  label = {
-    string = "??:??h",
-    width = 100,
-    align = "right"
-  },
-})
-
+-- created on first open: every item costs a window per display, and window
+-- count is what makes sketchybar reloads slow
+local remaining_time = nil
+local function create_remaining_time()
+  remaining_time = sbar.add("item", {
+    position = "popup." .. battery.name,
+    icon = {
+      string = "Time remaining:",
+      width = 100,
+      align = "left"
+    },
+    label = {
+      string = "??:??h",
+      width = 100,
+      align = "right"
+    },
+  })
+end
 
 battery:subscribe({"routine", "power_source_change", "system_woke"}, function()
   sbar.exec("pmset -g batt", function(batt_info)
@@ -78,6 +82,8 @@ battery:subscribe({"routine", "power_source_change", "system_woke"}, function()
 end)
 
 battery:subscribe("mouse.clicked", function(env)
+  -- item first: with no popup items the query has no "popup" field
+  if not remaining_time then create_remaining_time() end
   local drawing = battery:query().popup.drawing
   battery:set( { popup = { drawing = "toggle" } })
 

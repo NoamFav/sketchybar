@@ -7,22 +7,58 @@ local COVER_SIZE = 26
 local COVER_SCALE = 0.04
 local COVER_RADIUS = 5
 local SHOW_ON_RIGHT = true
-local POLL_SECONDS = 2.0
 local STARTUP_DELAY = 0.5 -- avoid login race when launched by brew services
 
 local function side()
 	return SHOW_ON_RIGHT and "right" or "left"
 end
 
--- temp artwork file (writable even when started by launchd)
-local ART_PATH = "/tmp/sketchybar_music_art.jpg"
+-- temp artwork files (writable even when started by launchd). Music hands out
+-- PNG or JPEG data and sketchybar picks its decoder from the file extension
+-- (a PNG in a .jpg failed to load and logged "Could not open image file"), so
+-- the raw data goes to ART_RAW and is renamed to the extension it really has.
+local ART_BASE = "/tmp/sketchybar_music_art"
+local ART_RAW = ART_BASE .. ".raw"
+
+-- returns the path of the artwork from a previous run, if any, as long as its
+-- content matches its extension (older versions wrote PNG data to .jpg)
+local function existing_art()
+	for _, ext in ipairs({ ".png", ".jpg" }) do
+		local f = io.open(ART_BASE .. ext, "rb")
+		if f then
+			local is_png = (f:read(4) or "") == "\137PNG"
+			f:close()
+			if is_png == (ext == ".png") then
+				return ART_BASE .. ext
+			end
+		end
+	end
+	return nil
+end
+
+-- renames ART_RAW to .png/.jpg after its magic bytes; returns the new path
+local function adopt_raw_art()
+	local f = io.open(ART_RAW, "rb")
+	if not f then
+		return nil
+	end
+	local head = f:read(4) or ""
+	f:close()
+	local ext = (head == "\137PNG") and ".png" or ".jpg"
+	os.remove(ART_BASE .. (ext == ".png" and ".jpg" or ".png"))
+	if not os.rename(ART_RAW, ART_BASE .. ext) then
+		return nil
+	end
+	return ART_BASE .. ext
+end
+local initial_art = existing_art()
 
 -- ── Items ────────────────────────────────────────────────────────────────────
 -- Cover first so text aligns right after it
 local cover = sbar.add("item", "widgets.music.cover", {
 	position = side(),
 	background = {
-		image = { string = ART_PATH, scale = COVER_SCALE, corner_radius = COVER_RADIUS },
+		image = initial_art and { string = initial_art, scale = COVER_SCALE, corner_radius = COVER_RADIUS } or nil,
 		color = colors.transparent,
 		height = COVER_SIZE,
 	},
@@ -139,7 +175,7 @@ end if
 return "" & linefeed & "" & linefeed & "not_running"
 ]]
 
--- Writes current artwork to ART_PATH (returns "ok"/"")
+-- Writes current artwork to ART_RAW (returns "ok"/"")
 local APPLESCRIPT_ART = ([[
 if application "Music" is running then
   tell application "Music"
@@ -166,70 +202,89 @@ if application "Music" is running then
   end tell
 end if
 return ""
-]]):format(ART_PATH)
+]]):format(ART_RAW)
 
 -- ── Rendering ────────────────────────────────────────────────────────────────
-local function ensure_visible()
-	-- only turn items on; do NOT touch labels
-	cover:set({ drawing = "on" })
-	btn_prev:set({ drawing = "on" })
-	btn_pp:set({ drawing = "on" })
-	btn_next:set({ drawing = "on" })
-	title:set({ drawing = "on" })
-	artist:set({ drawing = "on" })
+-- Event-driven: Music.app broadcasts com.apple.Music.playerInfo on every
+-- play/pause/skip, and sketchybar hands its userInfo to us as env.INFO. That
+-- replaces polling two osascripts every 2s. osascript only runs once at
+-- startup/wake, and artwork is only re-extracted when the track changes.
+
+sbar.add("event", "music_change", "com.apple.Music.playerInfo")
+
+local last = { title = nil, artist = nil, art_key = nil }
+
+local function render(t, ar)
+	t = (t and t ~= "") and t or "—"
+	ar = ar or ""
+	if t ~= last.title then
+		last.title = t
+		title:set({ label = { string = t } })
+	end
+	if ar ~= last.artist then
+		last.artist = ar
+		artist:set({ label = { string = ar } })
+	end
 end
 
-local function show_placeholder()
-	ensure_visible()
-	-- only use placeholders when we truly have no metadata
-	title:set({ label = { string = "—" } })
-	artist:set({ label = { string = "" } })
-end
-
-local function refresh_once()
-	sbar.exec("/usr/bin/osascript -e '" .. APPLESCRIPT_INFO:gsub("'", [["]]) .. "'", function(meta)
-		if not meta then
-			show_placeholder()
-			return
+local art_in_flight = false
+local function refresh_art(key)
+	if key == last.art_key or art_in_flight then
+		return
+	end
+	art_in_flight = true
+	-- Try to fetch art; keep previous art on failure
+	sbar.exec("/usr/bin/osascript -e '" .. APPLESCRIPT_ART:gsub("'", [["]]) .. "'", function(ok)
+		art_in_flight = false
+		local path = type(ok) == "string" and ok:match("ok") and adopt_raw_art()
+		if path then
+			last.art_key = key
+			cover:set({
+				background = {
+					height = COVER_SIZE,
+					image = { string = path, scale = COVER_SCALE, corner_radius = COVER_RADIUS },
+				},
+			})
 		end
-
-		local lines, i = {}, 0
-		for line in string.gmatch(meta, "[^\r\n]+") do
-			lines[#lines + 1] = line
-		end
-		local t = lines[1] or ""
-		local ar = lines[2] or ""
-		local st = lines[3] or "not_running"
-
-		-- Update texts (keep widget visible regardless of state)
-		title:set({ label = { string = (t ~= "" and t or "—") } })
-		artist:set({ label = { string = (ar ~= "" and ar or "") } })
-
-		-- Optionally change play/pause glyph by state (commented; keep static SF symbol)
-		-- if st == "playing" then btn_pp:set({ icon = { string = "􀊆" } }) else btn_pp:set({ icon = { string = "􀊄" } }) end
-
-		-- Try to fetch art; keep previous art on failure
-		sbar.exec("/usr/bin/osascript -e '" .. APPLESCRIPT_ART:gsub("'", [["]]) .. "'", function(ok)
-			if ok and ok:match("ok") then
-				cover:set({
-					background = {
-						height = COVER_SIZE,
-						image = { string = ART_PATH, scale = COVER_SCALE, corner_radius = COVER_RADIUS },
-					},
-				})
-			end
-			ensure_visible()
-		end)
 	end)
 end
 
-local function loop()
-	refresh_once()
-	sbar.delay(POLL_SECONDS, loop)
+local function handle(t, ar, st)
+	render(t, ar)
+	if t and t ~= "" and st ~= "stopped" and st ~= "not_running" then
+		refresh_art(t .. "\31" .. (ar or ""))
+	end
 end
 
+-- one-shot query, for startup and wake (no notification has fired yet)
+local function refresh_once()
+	sbar.exec("/usr/bin/osascript -e '" .. APPLESCRIPT_INFO:gsub("'", [["]]) .. "'", function(meta)
+		if type(meta) ~= "string" then
+			render(nil, nil)
+			return
+		end
+		-- title \n artist \n state; keep empty fields (no artist, stopped, ...)
+		local t, ar, st = meta:gsub("\r", ""):match("^(.-)\n(.-)\n([^\n]*)")
+		handle(t, ar, st or "not_running")
+	end)
+end
+
+cover:subscribe("music_change", function(env)
+	local info = env.INFO
+	if type(info) ~= "table" then
+		refresh_once()
+		return
+	end
+	local st = (info["Player State"] or ""):lower()
+	if st == "stopped" then
+		handle(nil, nil, st)
+	else
+		handle(info["Name"], info["Artist"], st)
+	end
+end)
+
 -- small delay at login helps when started by brew services
-sbar.delay(STARTUP_DELAY, loop)
+sbar.delay(STARTUP_DELAY, refresh_once)
 
 -- also refresh on wake
 cover:subscribe("system_woke", refresh_once)

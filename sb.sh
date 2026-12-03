@@ -10,12 +10,24 @@ sb() {
     _running() {
         pgrep -x sketchybar >/dev/null 2>&1
     }
+    # brew services registers a LaunchAgent plist; checking for it is instant,
+    # whereas `brew services list` boots Ruby (~1s) on every sb call.
+    _brew_label() {
+        local l
+        for l in sh.brew.sketchybar homebrew.mxcl.sketchybar; do
+            [[ -f "$HOME/Library/LaunchAgents/$l.plist" ]] && {
+                echo "$l"
+                return 0
+            }
+        done
+        return 1
+    }
     _using_brew() {
         [[ "$MODE" == "brew" ]] && return 0
         [[ "$MODE" == "manual" ]] && return 1
-        _exists brew || return 1
-        brew services list 2>/dev/null | awk 'NR>1 && $1=="sketchybar" {print $2,$3}' | grep --color=auto --exclude-dir={.bzr,CVS,.git,.hg,.svn,.idea,.tox,.venv,venv} -q . || return 1
-        return 0
+        _brew_label >/dev/null && return 0
+        # stopped via brew services (plist removed) but still a brew-installed service
+        _exists brew && [[ -d "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/sketchybar" ]]
     }
     _start_manual() {
         if ! _exists "$BIN"; then
@@ -76,7 +88,10 @@ sb() {
         fi
         ;;
     restart) if _using_brew; then
-        brew services restart sketchybar
+        # kickstart -k restarts the already-loaded agent directly (no Ruby)
+        local label
+        label="$(_brew_label)" && launchctl kickstart -k "gui/$(id -u)/$label" 2>/dev/null ||
+            brew services restart sketchybar
     else
         _restart_manual
     fi ;;
@@ -92,9 +107,7 @@ sb() {
         ;;
     status) if _running; then
         if _using_brew; then
-            local st
-            st="$(brew services list 2>/dev/null | awk 'NR>1 && $1=="sketchybar"{print $2,$3}')"
-            echo "sb: running (brew ${st:-unknown})"
+            echo "sb: running (brew $(_brew_label || echo unknown))"
         else
             echo "sb: running (manual)"
         fi

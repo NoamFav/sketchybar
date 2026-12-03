@@ -50,23 +50,30 @@ sbar.add("item", "widgets.volume.padding", {
   width = settings.group_paddings
 })
 
-local volume_slider = sbar.add("slider", popup_width, {
-  position = "popup." .. volume_bracket.name,
-  slider = {
-    highlight_color = colors.blue,
-    background = {
-      height = 6,
-      corner_radius = 3,
-      color = colors.bg2,
+-- the slider is created on first open: every item costs a window per display,
+-- and window count is what makes sketchybar reloads slow
+local volume_slider = nil
+local last_volume = nil
+local function create_slider()
+  volume_slider = sbar.add("slider", popup_width, {
+    position = "popup." .. volume_bracket.name,
+    slider = {
+      highlight_color = colors.blue,
+      background = {
+        height = 6,
+        corner_radius = 3,
+        color = colors.bg2,
+      },
+      knob= {
+        string = "􀀁",
+        drawing = true,
+      },
     },
-    knob= {
-      string = "􀀁",
-      drawing = true,
-    },
-  },
-  background = { color = colors.bg1, height = 2, y_offset = -20 },
-  click_script = 'osascript -e "set volume output volume $PERCENTAGE"'
-})
+    background = { color = colors.bg1, height = 2, y_offset = -20 },
+    click_script = 'osascript -e "set volume output volume $PERCENTAGE"'
+  })
+  if last_volume then volume_slider:set({ slider = { percentage = last_volume } }) end
+end
 
 volume_percent:subscribe("volume_change", function(env)
   local volume = tonumber(env.INFO)
@@ -88,10 +95,12 @@ volume_percent:subscribe("volume_change", function(env)
 
   volume_icon:set({ label = icon })
   volume_percent:set({ label = lead .. volume .. "%" })
-  volume_slider:set({ slider = { percentage = volume } })
+  last_volume = volume
+  if volume_slider then volume_slider:set({ slider = { percentage = volume } }) end
 end)
 
 local function volume_collapse_details()
+  if not volume_slider then return end -- popup never opened (and has no "popup" in its query)
   local drawing = volume_bracket:query().popup.drawing == "on"
   if not drawing then return end
   volume_bracket:set({ popup = { drawing = false } })
@@ -105,6 +114,8 @@ local function volume_toggle_details(env)
     return
   end
 
+  -- slider first: with no popup items the query has no "popup" field
+  if not volume_slider then create_slider() end
   local should_draw = volume_bracket:query().popup.drawing == "off"
   if should_draw then
     volume_bracket:set({ popup = { drawing = true } })
